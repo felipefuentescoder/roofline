@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Roofline with Tangle</title>
+    <script src="https://worrydream.com/Tangle/Tangle.js"></script>
+    <script src="https://worrydream.com/Tangle/TangleKit/mootools.js"></script>
+    <script src="https://worrydream.com/Tangle/TangleKit/sprintf.js"></script>
+    <script src="https://worrydream.com/Tangle/TangleKit/BVTouchable.js"></script>
+    <script src="https://worrydream.com/Tangle/TangleKit/TangleKit.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, system-ui, sans-serif;
+            background: #f4f4f9; padding: 20px; color: #222;
+        }
+        .container { max-width: 1000px; margin: 0 auto; background: #fff; padding: 24px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+
+        h2 { margin-bottom: 12px; font-weight: 600; }
+
+        .prose {
+            line-height: 1.7; font-size: 15px;
+            margin-bottom: 16px;
+        }
+        .prose .bw { color: #2980b9; font-weight: 600; }
+        .prose .ops { color: #c0392b; font-weight: 600; }
+        .prose .ridge { color: #d62728; font-weight: 700; }
+
+        .params {
+            display: flex; gap: 32px; flex-wrap: wrap;
+            padding: 14px 18px; background: #f8f9fa; border-radius: 6px;
+            margin-bottom: 16px; font-size: 15px;
+        }
+        .params .tk { min-width: 50px; text-align: center; }
+
+        .kernels {
+            display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;
+            margin: 12px 0 16px; font-size: 14px;
+        }
+        .kernels .k { background: #f8f9fa; border-radius: 6px; padding: 10px; text-align: center; }
+        .kernels .k .name { font-weight: 600; }
+        .kernels .k .ai { color: #555; font-size: 12px; }
+        .kernels .k .val { font-weight: 700; font-size: 16px; }
+        .kernels .k.mem .val { color: #e67e22; }
+        .kernels .k.cmp .val { color: #27ae60; }
+        .kernels .k .bound { font-size: 11px; text-transform: uppercase; font-weight: 700; letter-spacing: .5px; }
+        .kernels .k.mem .bound { color: #e67e22; }
+        .kernels .k.cmp .bound { color: #27ae60; }
+
+        canvas { display: block; margin: 0 auto; cursor: default; }
+
+        .ridge-label {
+            text-align: center; font-size: 13px; margin-top: 6px; color: #555;
+        }
+
+        /* TKAdjustableNumber */
+        .TKAdjustableNumber {
+            color: #2c3e50; border-bottom: 2px solid #3498db; cursor: ew-resize;
+            padding: 0 4px; font-weight: 700; font-size: 17px;
+        }
+        .TKAdjustableNumberHover { background: #d6eaf8; }
+        .TKAdjustableNumberDown  { background: #aed6f1; }
+        .TKAdjustableNumberHelp {
+            position: absolute; font-size: 11px; color: #888;
+            pointer-events: none;
+        }
+        body.TKCursorDragHorizontal * { cursor: ew-resize !important; }
+    </style>
+</head>
+<body>
+<div class="container" id="rooflineTangle">
+
+    <h2>Roofline Analysis</h2>
+
+    <div class="prose">
+        A 16-bit fixed-point accelerator achieves
+        <span class="TKAdjustableNumber ops" data-var="peakOps" data-min="0.5" data-max="64" data-step="0.1"></span>
+        Ops/Cycle peak compute and
+        <span class="TKAdjustableNumber bw" data-var="peakBW" data-min="0.1" data-max="64" data-step="0.1"></span>
+        Bytes/Cycle bandwidth.
+        The <strong>ridge point</strong> sits at
+        <span class="ridge" data-var="ridgePoint" data-format="f2"></span>
+        Ops/Byte — kernels above it are
+        <strong><span style="color:#27ae60">compute bound</span></strong>,
+        below are
+        <strong><span style="color:#e67e22">memory bound</span></strong>.
+        GEMM block size: <span class="TKAdjustableNumber" data-var="gemmN" data-min="2" data-max="32" data-step="1"></span>.
+        <strong>Drag the numbers</strong> or <strong>drag the ridge point on the chart</strong> to explore.
+    </div>
+
+    <!-- Parameter summary -->
+    <div class="params">
+        <span>Peak: <span data-var="peakOps" data-format="f1"></span> Ops/cyc</span>
+        <span>BW: <span data-var="peakBW" data-format="f1"></span> B/cyc</span>
+        <span>Ridge: <span data-var="ridgePoint" data-format="f2"></span> Ops/B</span>
+        <span>GEMM N=<span data-var="gemmN"></span> (AI <span data-var="gemmAI" data-format="f2"></span>)</span>
+    </div>
+
+    <!-- Chart -->
+    <canvas class="RoofCanvas" data-var="peakOps peakBW" width="900" height="500"></canvas>
+
+    <div class="ridge-label">
+        Ridge Point (<span data-var="ridgePoint" data-format="f2"></span>,
+        <span data-var="peakOps" data-format="f1"></span>) —
+        <span data-var="boundStatus"></span>
+    </div>
+
+    <!-- Kernels -->
+    <div class="kernels" id="kernelGrid">
+        <div class="k mem">
+            <div class="name">AXPY</div>
+            <div class="ai">0.33 Ops/B</div>
+            <div class="val" data-var="axpyPerf" data-format="f1"></div>
+            <div class="bound">Memory Bound</div>
+        </div>
+        <div class="k mem">
+            <div class="name">Dot Prod</div>
+            <div class="ai">0.50 Ops/B</div>
+            <div class="val" data-var="dotPerf" data-format="f1"></div>
+            <div class="bound">Memory Bound</div>
+        </div>
+        <div class="k mem">
+            <div class="name">GEMV</div>
+            <div class="ai">1.00 Ops/B</div>
+            <div class="val" data-var="gemvPerf" data-format="f1"></div>
+            <div class="bound">Memory Bound</div>
+        </div>
+        <div class="k" id="gemmBox">
+            <div class="name">GEMM (N=<span data-var="gemmN"></span>)</div>
+            <div class="ai" data-var="gemmAI" data-format="f2"></div>
+            <div class="val" data-var="gemmPerf" data-format="f1"></div>
+            <div class="bound" data-var="gemmBound"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+// ── Custom formats (avoid printf bug in Tangle.js core) ─────────────────────
+
+Tangle.formats.f1 = function (v) { return v.toFixed(1); };
+Tangle.formats.f2 = function (v) { return v.toFixed(2); };
+
+// ── Tangle custom class: RoofCanvas ──────────────────────────────────────────
+
+Tangle.classes.RoofCanvas = {
+
+    initialize: function (element, options, tangle, peakOpsVar, peakBWVar) {
+        this.canvas = element;
+        this.ctx    = element.getContext('2d');
+        this.tangle = tangle;
+        this.opsVar = peakOpsVar;
+        this.bwVar  = peakBWVar;
+
+        this.dpr = window.devicePixelRatio || 1;
+
+        // chart geometry
+        this.inset = { top: 48, right: 32, bottom: 52, left: 78 };
+        this.xMin  = 0.08;
+        this.xMax  = 120;
+        this.yMin  = 0.08;
+        this.yMax  = 72;
+
+        this.W = element.width  / this.dpr;
+        this.H = element.height / this.dpr;
+        element.style.width  = this.W + 'px';
+        element.style.height = this.H + 'px';
+
+        this.isDragging = false;
+
+        this.log10 = Math.log10 || function (x) { return Math.log(x) / Math.LN10; };
+
+        // mouse events
+        var self = this;
+        element.addEventListener('mousedown', function (e) {
+            var r = element.getBoundingClientRect();
+            var mx = (e.clientX - r.left) * (self.W / r.width);
+            var my = (e.clientY - r.top)  * (self.H / r.height);
+            self.onPointerDown(mx, my);
+        });
+        window.addEventListener('mousemove', function (e) {
+            if (!self.isDragging) return;
+            var r = element.getBoundingClientRect();
+            var mx = (e.clientX - r.left) * (self.W / r.width);
+            var my = (e.clientY - r.top)  * (self.H / r.height);
+            self.onPointerMove(mx, my);
+        });
+        window.addEventListener('mouseup', function () {
+            self.onPointerUp();
+        });
+
+        // touch events
+        element.addEventListener('touchstart', function (e) {
+            e.preventDefault();
+            var t = e.touches[0];
+            var r = element.getBoundingClientRect();
+            var mx = (t.clientX - r.left) * (self.W / r.width);
+            var my = (t.clientY - r.top)  * (self.H / r.height);
+            self.onPointerDown(mx, my);
+        }, { passive: false });
+        window.addEventListener('touchmove', function (e) {
+            if (!self.isDragging) return;
+            e.preventDefault();
+            var t = e.touches[0];
+            var r = element.getBoundingClientRect();
+            var mx = (t.clientX - r.left) * (self.W / r.width);
+            var my = (t.clientY - r.top)  * (self.H / r.height);
+            self.onPointerMove(mx, my);
+        }, { passive: false });
+        window.addEventListener('touchend', function () {
+            self.onPointerUp();
+        });
+    },
+
+    // ── coordinate helpers ──────────────────────────────────────────────────
+
+    dataToPixel: function (dx, dy) {
+        var i = this.inset;
+        var cw = this.W - i.left - i.right;
+        var ch = this.H - i.top  - i.bottom;
+        return {
+            x: i.left + (this.log10(dx) - this.log10(this.xMin)) / (this.log10(this.xMax) - this.log10(this.xMin)) * cw,
+            y: i.top  + ch - (this.log10(dy) - this.log10(this.yMin)) / (this.log10(this.yMax) - this.log10(this.yMin)) * ch
+        };
+    },
+
+    pixelToData: function (px, py) {
+        var i = this.inset;
+        var cw = this.W - i.left - i.right;
+        var ch = this.H - i.top  - i.bottom;
+        return {
+            x: Math.pow(10, (px - i.left) / cw * (this.log10(this.xMax) - this.log10(this.xMin)) + this.log10(this.xMin)),
+            y: Math.pow(10, (i.top + ch - py) / ch * (this.log10(this.yMax) - this.log10(this.yMin)) + this.log10(this.yMin))
+        };
+    },
+
+    // ── pointer handling ────────────────────────────────────────────────────
+
+    onPointerDown: function (mx, my) {
+        var ops = this.tangle.getValue(this.opsVar);
+        var bw  = this.tangle.getValue(this.bwVar);
+        var rp  = ops / bw;
+        var p   = this.dataToPixel(rp, ops);
+        var dx  = mx - p.x;
+        var dy  = my - p.y;
+        if (dx * dx + dy * dy < 225) {  // 15px radius hit area
+            this.isDragging = true;
+            this.canvas.style.cursor = 'grabbing';
+        }
+    },
+
+    onPointerMove: function (mx, my) {
+        if (!this.isDragging) return;
+        var d = this.pixelToData(mx, my);
+        var newOps = Math.min(this.yMax, Math.max(this.yMin, d.y));
+        var newRidge = Math.min(this.xMax, Math.max(this.xMin, d.x));
+        var newBW = newOps / newRidge;
+        this.tangle.setValues((function (ops, bw) {
+            var o = {};
+            o[this.opsVar] = +ops.toFixed(2);
+            o[this.bwVar]  = +bw.toFixed(2);
+            return o;
+        }).call(this, newOps, Math.min(64, Math.max(0.1, newBW))));
+    },
+
+    onPointerUp: function () {
+        this.isDragging = false;
+        this.canvas.style.cursor = 'default';
+    },
+
+    // ── drawing ─────────────────────────────────────────────────────────────
+
+    update: function (element, peakOps, peakBW) {
+        this.draw(peakOps, peakBW);
+    },
+
+    draw: function (ops, bw) {
+        var ctx = this.ctx;
+        var i   = this.inset;
+        var cw  = this.W - i.left - i.right;
+        var ch  = this.H - i.top  - i.bottom;
+
+        // HiDPI
+        ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+
+        ctx.clearRect(0, 0, this.W, this.H);
+        ctx.font = '13px -apple-system, system-ui, sans-serif';
+
+        // ── grid ─────────────────────────────────────────────────────────
+        ctx.strokeStyle = '#e8e8e8';
+        ctx.lineWidth = 1;
+
+        var xTicks = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100];
+        var yTicks = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50];
+        var i_, p;
+
+        for (i_ = 0; i_ < xTicks.length; i_++) {
+            p = this.dataToPixel(xTicks[i_], 1);
+            ctx.beginPath(); ctx.moveTo(p.x, i.top); ctx.lineTo(p.x, i.top + ch); ctx.stroke();
+            ctx.fillStyle = '#888'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+            ctx.fillText('' + xTicks[i_], p.x, i.top + ch + 6);
+        }
+        for (i_ = 0; i_ < yTicks.length; i_++) {
+            p = this.dataToPixel(1, yTicks[i_]);
+            ctx.beginPath(); ctx.moveTo(i.left, p.y); ctx.lineTo(i.left + cw, p.y); ctx.stroke();
+            ctx.fillStyle = '#888'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+            ctx.fillText('' + yTicks[i_], i.left - 8, p.y);
+        }
+
+        // ── axis labels ─────────────────────────────────────────────────
+        ctx.fillStyle = '#333';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+        ctx.fillText('Operational Intensity (Ops/Byte)', i.left + cw / 2, this.H - 14);
+        ctx.save();
+        ctx.translate(16, i.top + ch / 2);
+        ctx.rotate(-Math.PI / 2);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+        ctx.fillText('Performance (Ops/Cycle)', 0, 0);
+        ctx.restore();
+
+        // ── roofline ────────────────────────────────────────────────────
+        var rp = ops / bw;
+        var pts = 600;
+        ctx.beginPath();
+        for (var k = 0; k <= pts; k++) {
+            var x = Math.pow(10, this.log10(this.xMin) + k / pts * (this.log10(this.xMax) - this.log10(this.xMin)));
+            var y = Math.min(bw * x, ops);
+            p = this.dataToPixel(x, y);
+            if (k === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+        }
+        ctx.strokeStyle = '#2c3e50'; ctx.lineWidth = 3; ctx.stroke();
+
+        // ── fill below roofline ─────────────────────────────────────────
+        var br = this.dataToPixel(this.xMax, this.yMin);
+        var bl = this.dataToPixel(this.xMin, this.yMin);
+        ctx.lineTo(br.x, br.y);
+        ctx.lineTo(bl.x, bl.y);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(44,62,80,0.06)'; ctx.fill();
+
+        // ── ridge point drop-lines ──────────────────────────────────────
+        var rpPx = this.dataToPixel(rp, ops);
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = '#d62728'; ctx.lineWidth = 1.5;
+
+        ctx.beginPath();
+        ctx.moveTo(rpPx.x, rpPx.y);
+        ctx.lineTo(rpPx.x, i.top + ch);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(rpPx.x, rpPx.y);
+        ctx.lineTo(i.left, rpPx.y);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+
+        // ── ridge point ─────────────────────────────────────────────────
+        ctx.beginPath();
+        ctx.arc(rpPx.x, rpPx.y, 8, 0, 2 * Math.PI);
+        ctx.fillStyle = '#d62728'; ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+
+        ctx.fillStyle = '#d62728'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+        ctx.font = 'bold 14px -apple-system, system-ui, sans-serif';
+        ctx.fillText('Ridge (' + rp.toFixed(2) + ', ' + ops.toFixed(1) + ')', rpPx.x + 14, rpPx.y - 4);
+
+        // ── annotate slope & ceiling ────────────────────────────────────
+        ctx.fillStyle = '#555'; ctx.font = '13px -apple-system, system-ui, sans-serif';
+        // bandwidth label on the slope
+        var slopeX = Math.min(rp, 2);
+        var slopeY = bw * slopeX;
+        var sp = this.dataToPixel(slopeX, slopeY);
+        ctx.save();
+        ctx.translate(sp.x, sp.y - 12);
+        ctx.rotate(Math.atan2(-(this.dataToPixel(1, 1).y - this.dataToPixel(1, 2).y) * 0.5, (this.dataToPixel(2, 1).x - this.dataToPixel(1, 1).x) * 0.5));
+        ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+        ctx.fillText('Bandwidth: ' + bw.toFixed(1) + ' B/cyc', 0, 0);
+        ctx.restore();
+
+        // peak label on the ceiling
+        var ceilX = Math.max(rp * 2, 10);
+        var cp = this.dataToPixel(ceilX, ops);
+        ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
+        ctx.fillStyle = '#333'; ctx.font = 'bold 13px -apple-system, system-ui, sans-serif';
+        ctx.fillText('Peak: ' + ops.toFixed(1) + ' Ops/cyc', cp.x, cp.y - 4);
+
+        // ── kernel points ───────────────────────────────────────────────
+        var gemmAI = this.tangle.getValue('gemmAI');
+        var kernels = [
+            { name: 'AXPY',    ai: 0.333, color: '#e74c3c' },
+            { name: 'Dot',     ai: 0.5,   color: '#e67e22' },
+            { name: 'GEMV',    ai: 1.0,   color: '#f1c40f' },
+            { name: 'GEMM',    ai: gemmAI, color: '#2ecc71' }
+        ];
+
+        for (var ki = 0; ki < kernels.length; ki++) {
+            var ker = kernels[ki];
+            var kerPerf = Math.min(ops, ker.ai * bw);
+            var kp = this.dataToPixel(ker.ai, kerPerf);
+
+            // dot
+            ctx.beginPath();
+            ctx.arc(kp.x, kp.y, 6, 0, 2 * Math.PI);
+            ctx.fillStyle = ker.color; ctx.fill();
+            ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+
+            // label
+            ctx.fillStyle = ker.color; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+            ctx.font = 'bold 12px -apple-system, system-ui, sans-serif';
+            ctx.fillText(ker.name + ' (' + kerPerf.toFixed(1) + ')', kp.x, kp.y + 10);
+        }
+
+        // ── ridge vertical line label ──────────────────────────────────
+        ctx.fillStyle = '#d62728'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+        ctx.font = '11px -apple-system, system-ui, sans-serif';
+        ctx.fillText('← ' + rp.toFixed(2) + ' Ops/B →', rpPx.x, i.top + ch + 20);
+    }
+};
+
+// ── Tangle model ─────────────────────────────────────────────────────────────
+
+new Tangle(document.getElementById('rooflineTangle'), {
+    initialize: function () {
+        this.peakOps = 16.0;
+        this.peakBW  = 12.8;
+        this.gemmN   = 4;
+    },
+    update: function () {
+        var ops = this.peakOps;
+        var bw  = this.peakBW;
+        var rp  = ops / bw;
+
+        this.ridgePoint = rp;
+
+        // kernels
+        this.axpyPerf = Math.min(ops, 0.333 * bw);
+        this.dotPerf  = Math.min(ops, 0.5   * bw);
+        this.gemvPerf = Math.min(ops, 1.0   * bw);
+
+        // GEMM: 2-byte elements => AI = N / 2
+        this.gemmAI   = this.gemmN / 2;
+        this.gemmPerf = Math.min(ops, this.gemmAI * bw);
+
+        // dynamic status text
+        this.gemmBound = this.gemmAI >= rp ? 'COMPUTE BOUND' : 'MEMORY BOUND';
+        this.boundStatus = 'Kernels above ' + rp.toFixed(2) + ' Ops/B are compute bound, below are memory bound';
+
+        // update gemmBox CSS class
+        var gb = document.getElementById('gemmBox');
+        if (gb) {
+            gb.className = 'k' + (this.gemmAI >= rp ? ' cmp' : ' mem');
+        }
+    }
+});
+</script>
+</body>
+</html>
