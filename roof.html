@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interactive Roofline Model</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: -apple-system, system-ui, sans-serif; padding: 20px; background: #f4f4f9; }
+        .container { max-width: 1000px; margin: 0 auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin-bottom: 20px; padding: 15px; background: #f8f9fa; border-radius: 6px; }
+        .control-group { display: flex; flex-direction: column; }
+        label { font-weight: 600; font-size: 0.9em; margin-bottom: 5px; color: #333; }
+        input { padding: 8px; border: 1px solid #ddd; border-radius: 4px; }
+        .stats { margin-top: 10px; padding: 10px; background: #eef2f7; border-left: 4px solid #3498db; font-family: monospace; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>Roofline Analysis Tool</h2>
+    
+    <!-- Controls -->
+    <div class="controls">
+        <div class="control-group">
+            <label>Peak Performance (Ops/Cycle)</label>
+            <input type="number" id="peakOps" value="16.0" step="0.1">
+        </div>
+        <div class="control-group">
+            <label>Bandwidth (Bytes/Cycle)</label>
+            <input type="number" id="peakBW" value="12.8" step="0.1">
+        </div>
+        <div class="control-group">
+            <label>GEMM Block Size (N)</label>
+            <input type="number" id="blockSize" value="4" step="1">
+        </div>
+    </div>
+
+    <!-- Stats Output -->
+    <div class="stats" id="ridgeInfo">Calculating...</div>
+
+    <!-- Chart -->
+    <div style="position: relative; height: 500px; width: 100%;">
+        <canvas id="rooflineChart"></canvas>
+    </div>
+</div>
+
+<script>
+    const ctx = document.getElementById('rooflineChart').getContext('2d');
+    
+    // --- Configuration ---
+    const elementSize = 2; // 16-bit = 2 Bytes
+
+    // --- Chart Initialization ---
+    const chart = new Chart(ctx, {
+        type: 'line',
+        data: {
+            datasets: [
+                {
+                    label: 'Hardware Roofline',
+                    data: [], // Populated dynamically
+                    borderColor: '#2c3e50',
+                    borderWidth: 3,
+                    fill: { target: 'origin', above: 'rgba(44, 62, 80, 0.1)' },
+                    pointRadius: 0,
+                    tension: 0.1
+                },
+                {
+                    label: 'Kernels',
+                    data: [], // Populated dynamically
+                    backgroundColor: ['#e74c3c', '#e67e22', '#f1c40f', '#2ecc71'],
+                    borderColor: 'white',
+                    borderWidth: 2,
+                    pointRadius: 8,
+                    pointHoverRadius: 10,
+                    type: 'scatter'
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            scales: {
+                x: {
+                    type: 'logarithmic',
+                    title: { display: true, text: 'Operational Intensity (Ops/Byte)' },
+                    min: 0.1,
+                    max: 100
+                },
+                y: {
+                    type: 'logarithmic',
+                    title: { display: true, text: 'Performance (Ops/Cycle)' },
+                    min: 0.1,
+                    max: 100
+                }
+            },
+            plugins: {
+                tooltip: {
+                    callbacks: {
+                        label: function(context) {
+                            let label = context.raw.label || '';
+                            if (label) label += ': ';
+                            return label + `(${context.raw.x.toFixed(2)}, ${context.raw.y.toFixed(2)})`;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    // --- Logic Engine ---
+    function updateChart() {
+        const peakOps = parseFloat(document.getElementById('peakOps').value);
+        const peakBW = parseFloat(document.getElementById('peakBW').value);
+        const blockSize = parseFloat(document.getElementById('blockSize').value);
+
+        // 1. Calculate Ridge Point
+        const ridgePoint = peakOps / peakBW;
+
+        // 2. Generate Roofline Data (Log Space)
+        // We create a polyline: Start -> Ridge -> End
+        const roofData = [
+            { x: 0.01, y: 0.01 * peakBW }, // Far left slope
+            { x: ridgePoint, y: peakOps }, // The Ridge
+            { x: 1000, y: peakOps }        // Far right ceiling
+        ];
+
+        // 3. Calculate Kernels
+        // AXPY (Fixed): AI = 0.33
+        const axpyAI = 0.333;
+        const axpyPerf = Math.min(peakOps, axpyAI * peakBW);
+
+        // Dot (Fixed): AI = 0.5
+        const dotAI = 0.5;
+        const dotPerf = Math.min(peakOps, dotAI * peakBW);
+
+        // GEMV (Fixed): AI = 1.0
+        const gemvAI = 1.0;
+        const gemvPerf = Math.min(peakOps, gemvAI * peakBW);
+
+        // GEMM (Dynamic): AI = BlockSize / ElementSize
+        const gemmAI = blockSize / elementSize;
+        const gemmPerf = Math.min(peakOps, gemmAI * peakBW);
+
+        // 4. Update Chart Data
+        chart.data.datasets[0].data = roofData;
+        chart.data.datasets[1].data = [
+            { x: axpyAI, y: axpyPerf, label: 'AXPY' },
+            { x: dotAI, y: dotPerf, label: 'Dot Prod' },
+            { x: gemvAI, y: gemvPerf, label: 'GEMV' },
+            { x: gemmAI, y: gemmPerf, label: `GEMM (N=${blockSize})` }
+        ];
+
+        chart.update();
+
+        // 5. Update Stats Text
+        const gemmStatus = gemmAI >= ridgePoint ? "COMPUTE BOUND" : "MEMORY BOUND";
+        document.getElementById('ridgeInfo').innerHTML = 
+            `Ridge Point: <strong>${ridgePoint.toFixed(2)} Ops/Byte</strong> | ` +
+            `GEMM Intensity: <strong>${gemmAI.toFixed(2)}</strong> (${gemmStatus})`;
+    }
+
+    // --- Event Listeners ---
+    document.querySelectorAll('input').forEach(input => {
+        input.addEventListener('input', updateChart);
+    });
+
+    // Initial Render
+    updateChart();
+</script>
+
+</body>
+</html>
+
