@@ -4,10 +4,6 @@
     <meta charset="UTF-8">
     <title>Roofline with Tangle</title>
     <script src="https://worrydream.com/Tangle/Tangle.js"></script>
-    <script src="https://worrydream.com/Tangle/TangleKit/mootools.js"></script>
-    <script src="https://worrydream.com/Tangle/TangleKit/sprintf.js"></script>
-    <script src="https://worrydream.com/Tangle/TangleKit/BVTouchable.js"></script>
-    <script src="https://worrydream.com/Tangle/TangleKit/TangleKit.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
@@ -53,18 +49,20 @@
             text-align: center; font-size: 13px; margin-top: 6px; color: #555;
         }
 
-        /* TKAdjustableNumber */
-        .TKAdjustableNumber {
+        /* TKAdjustableInput — click to edit, drag to adjust */
+        .TKAdjustableInput {
             color: #2c3e50; border-bottom: 2px solid #3498db; cursor: ew-resize;
             padding: 0 4px; font-weight: 700; font-size: 17px;
+            position: relative;
         }
-        .TKAdjustableNumberHover { background: #d6eaf8; }
-        .TKAdjustableNumberDown  { background: #aed6f1; }
-        .TKAdjustableNumberHelp {
-            position: absolute; font-size: 11px; color: #888;
-            pointer-events: none;
+        .TKAdjustableInput:hover { background: #d6eaf8; }
+        .TKAdjustableInput.tka-down { background: #aed6f1; }
+        .TKAdjustableInput .tka-input {
+            font: inherit; font-weight: 700; color: inherit;
+            width: 54px; padding: 0; margin: 0;
+            border: 1px solid #3498db; border-radius: 3px;
+            background: #fff; outline: none; text-align: center;
         }
-        body.TKCursorDragHorizontal * { cursor: ew-resize !important; }
     </style>
 </head>
 <body>
@@ -74,9 +72,9 @@
 
     <div class="prose">
         A 16-bit fixed-point accelerator achieves
-        <span class="TKAdjustableNumber ops" data-var="peakOps" data-min="0.5" data-max="64" data-step="0.1"></span>
+        <span class="TKAdjustableInput ops" data-var="peakOps" data-min="0.5" data-max="64" data-step="0.1"></span>
         Ops/Cycle peak compute and
-        <span class="TKAdjustableNumber bw" data-var="peakBW" data-min="0.1" data-max="64" data-step="0.1"></span>
+        <span class="TKAdjustableInput bw" data-var="peakBW" data-min="0.1" data-max="64" data-step="0.1"></span>
         Bytes/Cycle bandwidth.
         The <strong>ridge point</strong> sits at
         <span class="ridge" data-var="ridgePoint" data-format="f2"></span>
@@ -84,7 +82,7 @@
         <strong><span style="color:#27ae60">compute bound</span></strong>,
         below are
         <strong><span style="color:#e67e22">memory bound</span></strong>.
-        GEMM block size: <span class="TKAdjustableNumber" data-var="gemmN" data-min="2" data-max="32" data-step="1"></span>.
+        GEMM block size: <span class="TKAdjustableInput" data-var="gemmN" data-min="2" data-max="32" data-step="1"></span>.
         <strong>Drag the numbers</strong> or <strong>drag the ridge point on the chart</strong> to explore.
     </div>
 
@@ -107,23 +105,23 @@
 
     <!-- Kernels -->
     <div class="kernels" id="kernelGrid">
-        <div class="k mem">
+        <div class="k" id="axpyBox">
             <div class="name">AXPY</div>
             <div class="ai">0.33 Ops/B</div>
             <div class="val" data-var="axpyPerf" data-format="f1"></div>
-            <div class="bound">Memory Bound</div>
+            <div class="bound" data-var="axpyBound"></div>
         </div>
-        <div class="k mem">
+        <div class="k" id="dotBox">
             <div class="name">Dot Prod</div>
             <div class="ai">0.50 Ops/B</div>
             <div class="val" data-var="dotPerf" data-format="f1"></div>
-            <div class="bound">Memory Bound</div>
+            <div class="bound" data-var="dotBound"></div>
         </div>
-        <div class="k mem">
+        <div class="k" id="gemvBox">
             <div class="name">GEMV</div>
             <div class="ai">1.00 Ops/B</div>
             <div class="val" data-var="gemvPerf" data-format="f1"></div>
-            <div class="bound">Memory Bound</div>
+            <div class="bound" data-var="gemvBound"></div>
         </div>
         <div class="k" id="gemmBox">
             <div class="name">GEMM (N=<span data-var="gemmN"></span>)</div>
@@ -139,6 +137,106 @@
 
 Tangle.formats.f1 = function (v) { return v.toFixed(1); };
 Tangle.formats.f2 = function (v) { return v.toFixed(2); };
+
+// ── TKAdjustableInput — drag to adjust, click to type ───────────────────────
+
+Tangle.classes.TKAdjustableInput = {
+
+    initialize: function (element, options, tangle, variable) {
+        this.element  = element;
+        this.tangle   = tangle;
+        this.variable = variable;
+        this.min   = options.min   !== undefined ? parseFloat(options.min)   : 1;
+        this.max   = options.max   !== undefined ? parseFloat(options.max)   : 10;
+        this.step  = options.step  !== undefined ? parseFloat(options.step)  : 1;
+        this.isEditing  = false;
+        this.isDragging = false;
+        this.dragStartX = 0;
+        this.dragBase   = 0;
+        this.didDrag    = false;
+
+        var self = this;
+
+        element.addEventListener('mousedown', function (e) {
+            if (self.isEditing || e.button !== 0) return;
+            self.dragBase   = tangle.getValue(variable);
+            self.dragStartX = e.clientX;
+            self.didDrag    = false;
+            self.isDragging = true;
+            element.classList.add('tka-down');
+        });
+
+        window.addEventListener('mousemove', function (e) {
+            if (!self.isDragging || self.isEditing) return;
+            var dx = e.clientX - self.dragStartX;
+            if (Math.abs(dx) > 4) self.didDrag = true;
+            if (!self.didDrag) return;
+
+            var value = self.dragBase + dx / 5 * self.step;
+            value = Math.round(value / self.step) * self.step;
+            value = Math.min(self.max, Math.max(self.min, value));
+            value = Math.round(value * 1e6) / 1e6;   // float noise
+            tangle.setValue(variable, value);
+        });
+
+        window.addEventListener('mouseup', function () {
+            if (!self.isDragging) return;
+            self.isDragging = false;
+            element.classList.remove('tka-down');
+
+            if (!self.didDrag && !self.isEditing) {
+                self.startEdit();
+            }
+        });
+    },
+
+    startEdit: function () {
+        if (this.isEditing) return;
+        this.isEditing = true;
+
+        var current = this.tangle.getValue(this.variable);
+        var self    = this;
+
+        var input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'tka-input';
+        input.value = current;
+        input.setAttribute('autofocus', '');
+
+        this.element.textContent = '';
+        this.element.appendChild(input);
+        input.focus();
+        input.select();
+
+        function commit() {
+            if (!self.isEditing) return;
+            var v = parseFloat(input.value);
+            if (!isNaN(v)) {
+                v = Math.min(self.max, Math.max(self.min, v));
+                self.isEditing = false;
+                self.tangle.setValue(self.variable, v);
+            } else {
+                self.isEditing = false;
+                self.update(self.element, self.tangle.getValue(self.variable));
+            }
+        }
+
+        input.addEventListener('blur', commit);
+        input.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); commit(); }
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                self.isEditing = false;
+                self.update(self.element, self.tangle.getValue(self.variable));
+            }
+        });
+    },
+
+    update: function (element, value) {
+        if (this.isEditing) return;
+        element.textContent = '' + value;
+    }
+};
 
 // ── Tangle custom class: RoofCanvas ──────────────────────────────────────────
 
@@ -432,24 +530,37 @@ new Tangle(document.getElementById('rooflineTangle'), {
 
         this.ridgePoint = rp;
 
-        // kernels
-        this.axpyPerf = Math.min(ops, 0.333 * bw);
-        this.dotPerf  = Math.min(ops, 0.5   * bw);
-        this.gemvPerf = Math.min(ops, 1.0   * bw);
+        // kernel AI values
+        var axpyAI = 0.333;
+        var dotAI  = 0.5;
+        var gemvAI = 1.0;
+
+        // kernel performances
+        this.axpyPerf = Math.min(ops, axpyAI * bw);
+        this.dotPerf  = Math.min(ops, dotAI  * bw);
+        this.gemvPerf = Math.min(ops, gemvAI * bw);
 
         // GEMM: 2-byte elements => AI = N / 2
         this.gemmAI   = this.gemmN / 2;
         this.gemmPerf = Math.min(ops, this.gemmAI * bw);
 
-        // dynamic status text
-        this.gemmBound = this.gemmAI >= rp ? 'COMPUTE BOUND' : 'MEMORY BOUND';
+        // bound status for each kernel
+        function boundLabel(ai) { return ai >= rp ? 'COMPUTE BOUND' : 'MEMORY BOUND'; }
+        this.axpyBound = boundLabel(axpyAI);
+        this.dotBound  = boundLabel(dotAI);
+        this.gemvBound = boundLabel(gemvAI);
+        this.gemmBound = boundLabel(this.gemmAI);
         this.boundStatus = 'Kernels above ' + rp.toFixed(2) + ' Ops/B are compute bound, below are memory bound';
 
-        // update gemmBox CSS class
-        var gb = document.getElementById('gemmBox');
-        if (gb) {
-            gb.className = 'k' + (this.gemmAI >= rp ? ' cmp' : ' mem');
+        // update CSS classes for kernel boxes
+        function setBoxClass(id, ai) {
+            var el = document.getElementById(id);
+            if (el) el.className = 'k' + (ai >= rp ? ' cmp' : ' mem');
         }
+        setBoxClass('axpyBox', axpyAI);
+        setBoxClass('dotBox',  dotAI);
+        setBoxClass('gemvBox', gemvAI);
+        setBoxClass('gemmBox', this.gemmAI);
     }
 });
 </script>
